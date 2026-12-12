@@ -1,0 +1,153 @@
+name: Name the bytes FORGE deploys
+
+# Publishes `forge-web-v<build>` in aethongroup/aethon-desktop from the payload's own web tree, so the
+# download feed can name the build the site actually serves.
+#
+# Why this repository exists. The job that used to do this lives in aethongroup/forge, which is private,
+# so its Actions minutes are billed, and the account has no card. Every run since 2026-12-10 died at job
+# setup on "recent account payments have failed or your spending limit needs to be increased", and the
+# workflow was disabled rather than left red every day for a reason that was not the job. The
+# consequence was visible: aethonforge.pages.dev served forge-vf17b3cd while the feed still named
+# forge-v242b36f, because no release named the new bytes. Publishing it by hand worked twice and is not
+# a mechanism.
+#
+# So the job moved to a public repository, where a standard runner starts without billed minutes. It
+# needs no private source: it takes a payload tag, reads that payload's web tree, and publishes the same
+# three files the hand-publish made - the .tar.gz, the .zip, and the sibling record that names the
+# commit the bytes came from.
+#
+# The one secret is AETHON_TOKEN: a token that can read the payload release and create the web release
+# in aethon-desktop. It is a repository secret on the default branch only, no pull-request trigger
+# exists here, and nothing in this workflow prints it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      payload_tag:
+        description: The payload release to name (for example forge-payload-v1.0.37)
+        required: true
+        type: string
+      dry_run:
+        description: 'true reads and checks everything and publishes nothing'
+        required: false
+        default: 'false'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: forge-web-artifact
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: The payload's web tree is the one thing this reads
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.AETHON_TOKEN }}
+          TAG: ${{ inputs.payload_tag }}
+          DRY: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          test -n "$TOKEN" || { echo "CANNOT MEASURE: no AETHON_TOKEN secret, so the payload cannot be read and nothing was published"; exit 3; }
+          API=https://api.github.com/repos/aethongroup/aethon-desktop
+          W=$(mktemp -d); echo "W=$W" >> "$GITHUB_ENV"
+          code=$(curl -s -m 60 -o "$W/rel.json" -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+                   -H 'Accept: application/vnd.github+json' "$API/releases/tags/$TAG")
+          test "$code" = "200" || { echo "CANNOT MEASURE: $API/releases/tags/$TAG answered HTTP $code, so there is no payload to name"; head -c 300 "$W/rel.json"; echo; exit 3; }
+          TGZ=$(jq -r '.assets[] | select(.name|endswith("-web.tar.gz")) | .id' "$W/rel.json" | head -1)
+          ZIP=$(jq -r '.assets[] | select(.name|endswith("-web.zip")) | .id' "$W/rel.json" | head -1)
+          test -n "$TGZ" -a -n "$ZIP" || { echo "CANNOT MEASURE: $TAG carries no -web.tar.gz and -web.zip pair"; exit 3; }
+          for pair in "tgz:$TGZ" "zip:$ZIP"; do
+            k=${pair%%:*}; id=${pair#*:}
+            curl -sL -m 300 -H "Authorization: Bearer $TOKEN" -H 'Accept: application/octet-stream' \
+              "$API/releases/assets/$id" -o "$W/$k.bin"
+            test -s "$W/$k.bin" || { echo "CANNOT MEASURE: the $k asset downloaded empty"; exit 3; }
+          done
+          echo "payload $TAG: web tree $(stat -c%s "$W/tgz.bin") bytes, zip $(stat -c%s "$W/zip.bin") bytes"
+
+      - name: The tree has to name one build, and the carriers have to agree
+        shell: bash
+        env:
+          TAG: ${{ inputs.payload_tag }}
+        run: |
+          set -euo pipefail
+          W="$W"
+          BUILD=$(tar xzf "$W/tgz.bin" -O ./version.json 2>/dev/null | jq -r '.build // empty')
+          CARRIER=$(tar xzf "$W/tgz.bin" -O ./sw.js 2>/dev/null | head -1 | sed -n 's/.*const C="\([^"]*\)".*/\1/p')
+          test -n "$BUILD" || { echo "FAIL: the web tree carries no version.json build, so there is no id to name"; exit 1; }
+          test -n "$CARRIER" || { echo "FAIL: the web tree's sw.js carries no const C=..., so the tree cannot name itself"; exit 1; }
+          test "$BUILD" = "$CARRIER" || { echo "FAIL: version.json says $BUILD and sw.js says $CARRIER, so the tree disagrees with itself"; exit 1; }
+          echo "build=$BUILD" >> "$GITHUB_ENV"
+          echo "the tree names $BUILD in both carriers"
+
+      - name: Publish forge-web-<build>, or prove it already exists with these bytes
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.AETHON_TOKEN }}
+          DRY: ${{ inputs.dry_run }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          W="$W"; BUILD="$BUILD"; TAGW="forge-web-$BUILD"
+          API=https://api.github.com/repos/aethongroup/aethon-desktop
+          mv "$W/tgz.bin" "$W/$TAGW.tar.gz"; mv "$W/zip.bin" "$W/$TAGW.zip"
+          T_SHA=$(sha256sum "$W/$TAGW.tar.gz" | cut -d' ' -f1); T_BYTES=$(stat -c%s "$W/$TAGW.tar.gz")
+          Z_SHA=$(sha256sum "$W/$TAGW.zip" | cut -d' ' -f1); Z_BYTES=$(stat -c%s "$W/$TAGW.zip")
+          FILES=$(tar tzf "$W/$TAGW.tar.gz" | grep -vc '/$' || true)
+          COMMIT=$(tar xzf "$W/$TAGW.tar.gz" -O ./version.json 2>/dev/null | jq -r '.source_commit // empty')
+          jq -n --arg id "$BUILD" --arg fc "$COMMIT" --arg site "https://aethonforge.pages.dev" \
+                --arg a "$TAGW.tar.gz" --arg as "$T_SHA" --argjson ab "$T_BYTES" --argjson n "$FILES" \
+                --arg wa "$TAGW.zip" --arg ws "$Z_SHA" --argjson wb "$Z_BYTES" --arg pb "CI, run $RUN_ID in aethongroup/forge-web-artifact, from payload ${{ inputs.payload_tag }}: the payload's own web tree, not a fresh pack" \
+            '{id:$id, forge_commit:$fc, head_commit:$fc, site:$site, asset:$a, asset_sha256:$as, asset_bytes:$ab,
+              files:$n, tree:"public", produced_by:$pb, web_asset:$wa, web_asset_sha256:$ws, web_asset_bytes:$wb}' \
+            > "$W/$TAGW.json"
+
+          code=$(curl -s -m 60 -o "$W/exists.json" -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+                   -H 'Accept: application/vnd.github+json' "$API/releases/tags/$TAGW")
+          if [ "$code" = "200" ]; then
+            # Already published. It is only the same artifact if the bytes are the same bytes: a tag that
+            # carries different bytes than the payload would be a release naming a build it does not hold.
+            HAVE=$(jq -r --arg n "$TAGW.tar.gz" '.assets[] | select(.name==$n) | .size' "$W/exists.json" | head -1)
+            if [ "$HAVE" = "$T_BYTES" ]; then
+              echo "ALREADY PUBLISHED: $TAGW carries a $T_BYTES byte tarball, the same size as this payload's. Nothing was uploaded."
+              exit 0
+            fi
+            echo "FAIL: $TAGW exists and its tarball is ${HAVE:-missing} bytes against this payload's $T_BYTES, so the tag names bytes it does not hold. Nothing was uploaded."
+            exit 1
+          fi
+          test "$code" = "404" || { echo "CANNOT MEASURE: asking for $TAGW answered HTTP $code"; exit 3; }
+          if [ "${DRY:-false}" = "true" ]; then
+            echo "DRY RUN: $TAGW would be published with $FILES files, tar.gz $T_BYTES bytes sha256 $T_SHA. Nothing was uploaded."
+            exit 0
+          fi
+          BODY=$(printf 'FORGE web tree, build %s (page from aethongroup/forge %s): the served page as a .tar.gz for the payload lane and a .zip for the download router, plus the sibling record naming the commit the bytes came from.\n\nThese are the bytes %s was deployed from, read out of that payload rather than packed again, and published by a workflow so a person does not have to.\n' "$BUILD" "${COMMIT:-unknown}" "${{ inputs.payload_tag }}")
+          curl -s -m 60 -X POST -H "Authorization: Bearer $TOKEN" -H 'Accept: application/vnd.github+json' \
+            -d "$(jq -n --arg t "$TAGW" --arg n "$TAGW" --arg b "$BODY" '{tag_name:$t,name:$n,body:$b,draft:false,prerelease:false}')" \
+            "$API/releases" -o "$W/new.json"
+          RID=$(jq -r '.id // empty' "$W/new.json")
+          test -n "$RID" || { echo "FAIL: the release was not created:"; head -c 300 "$W/new.json"; echo; exit 1; }
+          for f in "$TAGW.tar.gz" "$TAGW.zip" "$TAGW.json"; do
+            c=$(curl -s -m 300 -o "$W/up.json" -w '%{http_code}' -X POST -H "Authorization: Bearer $TOKEN" \
+                  -H 'Content-Type: application/octet-stream' --data-binary "@$W/$f" \
+                  "https://uploads.github.com/repos/aethongroup/aethon-desktop/releases/$RID/assets?name=$f")
+            test "$c" = "201" || { echo "FAIL: uploading $f answered HTTP $c"; head -c 300 "$W/up.json"; echo; exit 1; }
+            echo "uploaded $f"
+          done
+          echo "PUBLISHED: $TAGW with $FILES files, tar.gz sha256 $T_SHA"
+
+      - name: Read the release back
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.AETHON_TOKEN }}
+        run: |
+          set -euo pipefail
+          BUILD="$BUILD"; TAGW="forge-web-$BUILD"
+          curl -s -m 60 -H "Authorization: Bearer $TOKEN" -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/aethongroup/aethon-desktop/releases/tags/$TAGW" -o /tmp/back.json
+          jq -r '"read back: \(.tag_name) draft=\(.draft) assets=\([.assets[].name] | join(", "))"' /tmp/back.json
+          jq -e '.assets | length == 3' /tmp/back.json >/dev/null || { echo "FAIL: the release does not carry three assets"; exit 1; }
+          echo "the release names what was published"

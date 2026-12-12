@@ -78,10 +78,16 @@ jobs:
           W="$W"
           BUILD=$(tar xzf "$W/tgz.bin" -O ./version.json 2>/dev/null | jq -r '.build // empty')
           CARRIER=$(tar xzf "$W/tgz.bin" -O ./sw.js 2>/dev/null | head -1 | sed -n 's/.*const C="\([^"]*\)".*/\1/p')
+          # The carriers say forge-vf17b3cd. The release tag is forge-web-vf17b3cd - one product prefix and
+          # one tag prefix, not two. The first run of this job published forge-web-forge-vf17b3cd, which no
+          # feed would ever read. The full id stays in the record; the tag drops the product prefix.
+          SHORT=${BUILD#forge-}
+          echo "the tag is forge-web-$SHORT and the record names $BUILD"
           test -n "$BUILD" || { echo "FAIL: the web tree carries no version.json build, so there is no id to name"; exit 1; }
           test -n "$CARRIER" || { echo "FAIL: the web tree's sw.js carries no const C=..., so the tree cannot name itself"; exit 1; }
           test "$BUILD" = "$CARRIER" || { echo "FAIL: version.json says $BUILD and sw.js says $CARRIER, so the tree disagrees with itself"; exit 1; }
           echo "BUILD=$BUILD" >> "$GITHUB_ENV"
+          echo "SHORT=$SHORT" >> "$GITHUB_ENV"
           echo "the tree names $BUILD in both carriers"
 
       - name: Publish forge-web-<build>, or prove it already exists with these bytes
@@ -92,7 +98,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
-          W="$W"; BUILD="$BUILD"; TAGW="forge-web-$BUILD"
+          W="$W"; BUILD="$BUILD"; SHORT="${SHORT:-${BUILD#forge-}}"; TAGW="forge-web-$SHORT"
           API=https://api.github.com/repos/aethongroup/aethon-desktop
           mv "$W/tgz.bin" "$W/$TAGW.tar.gz"; mv "$W/zip.bin" "$W/$TAGW.zip"
           T_SHA=$(sha256sum "$W/$TAGW.tar.gz" | cut -d' ' -f1); T_BYTES=$(stat -c%s "$W/$TAGW.tar.gz")
@@ -145,7 +151,7 @@ jobs:
           TOKEN: ${{ secrets.AETHON_TOKEN }}
         run: |
           set -euo pipefail
-          BUILD="$BUILD"; TAGW="forge-web-$BUILD"
+          BUILD="$BUILD"; SHORT="${SHORT:-${BUILD#forge-}}"; TAGW="forge-web-$SHORT"
           curl -s -m 60 -H "Authorization: Bearer $TOKEN" -H 'Accept: application/vnd.github+json' \
             "https://api.github.com/repos/aethongroup/aethon-desktop/releases/tags/$TAGW" -o /tmp/back.json
           jq -r '"read back: \(.tag_name) draft=\(.draft) assets=\([.assets[].name] | join(", "))"' /tmp/back.json

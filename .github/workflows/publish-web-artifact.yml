@@ -81,7 +81,7 @@ jobs:
           test -n "$BUILD" || { echo "FAIL: the web tree carries no version.json build, so there is no id to name"; exit 1; }
           test -n "$CARRIER" || { echo "FAIL: the web tree's sw.js carries no const C=..., so the tree cannot name itself"; exit 1; }
           test "$BUILD" = "$CARRIER" || { echo "FAIL: version.json says $BUILD and sw.js says $CARRIER, so the tree disagrees with itself"; exit 1; }
-          echo "build=$BUILD" >> "$GITHUB_ENV"
+          echo "BUILD=$BUILD" >> "$GITHUB_ENV"
           echo "the tree names $BUILD in both carriers"
 
       - name: Publish forge-web-<build>, or prove it already exists with these bytes

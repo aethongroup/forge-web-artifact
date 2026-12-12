@@ -17,8 +17,21 @@ name: Name the bytes FORGE deploys
 # commit the bytes came from.
 #
 # The one secret is AETHON_TOKEN: a token that can read the payload release and create the web release
-# in aethon-desktop. It is a repository secret on the default branch only, no pull-request trigger
-# exists here, and nothing in this workflow prints it.
+# in aethon-desktop. A public repository holding a write token is the first thing a stranger looks at, so
+# here is the boundary and why it holds:
+#   * the secret exists only on the default branch, and GitHub gives secrets to no workflow run started
+#     from a fork or a pull request, so a stranger cannot reach it by opening one;
+#   * this workflow has no pull_request or push trigger at all - it starts only from workflow_dispatch,
+#     which requires write access to this repository;
+#   * no step echoes it: every use is `-H "Authorization: Bearer $TOKEN"` and GitHub masks the value in
+#     logs anyway; a step that printed it would be visible in the diff of a file that needs review;
+#   * its only writes are the three assets of one release tag, and the job refuses a tag that already
+#     holds different bytes, so a compromised run cannot rewrite history - it can add a release nobody
+#     reads unless a payload names it.
+# What it should become: a fine-grained token limited to aethongroup/aethon-desktop with Contents read
+# and write and nothing else. The token in use now is the account's own OAuth token with `repo` and
+# `workflow`, which reaches every repository in the account. Minting the narrower one needs the account
+# owner in the GitHub UI, so it is written down here as the next step rather than claimed as done.
 
 on:
   workflow_dispatch:
